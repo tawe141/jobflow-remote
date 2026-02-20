@@ -39,7 +39,7 @@ from jobflow_remote.jobs.data import (
     OUT_FILENAME,
     RemoteError,
 )
-from jobflow_remote.jobs.state import BatchState, JobState
+from jobflow_remote.jobs.state import BatchState, FlowState, JobState
 from jobflow_remote.remote.data import (
     get_job_path,
     get_local_data_path,
@@ -1122,16 +1122,43 @@ class Runner:
         """Checkout READY Jobs."""
         logger.debug("checkout jobs")
         n_checked_out = 0
-        while True:
-            try:
-                reserved = self.job_controller.checkout_job()
-                if not reserved:
-                    break
-            except Exception:
-                logger.exception("Error while checking out jobs")
-                break
+        max_flows = self.runner_options.max_flows
 
-            n_checked_out += 1
+        def checkout_flow(flow_uuid=None) -> int:
+            """Checkout all READY jobs from a single flow (or any flow if None)."""
+            n = 0
+            while True:
+                try:
+                    reserved = self.job_controller.checkout_job(flow_uuid=flow_uuid)
+                    if not reserved:
+                        break
+                except Exception:
+                    logger.exception("Error while checking out jobs")
+                    break
+                n += 1
+            return n
+
+        if max_flows is None:
+            n_checked_out += checkout_flow()
+        else:
+            # Get UUIDs of flows currently in RUNNING state
+            running_flows_info = self.job_controller.get_flows_info(
+                states=FlowState.RUNNING
+            )
+            running_flow_uuids = [f.flow_id for f in running_flows_info]
+
+            # Checkout all READY jobs from already RUNNING flows (no new flow slot needed)
+            for flow_uuid in running_flow_uuids:
+                n_checked_out += checkout_flow(flow_uuid)
+
+            # Checkout from READY flows up to the remaining flow slots
+            remaining_slots = max_flows - len(running_flow_uuids)
+            if remaining_slots > 0:
+                ready_flows_info = self.job_controller.get_flows_info(
+                    states=FlowState.READY
+                )
+                for flow_info in ready_flows_info[:remaining_slots]:
+                    n_checked_out += checkout_flow(flow_info.flow_id)
 
         logger.debug(f"checked out {n_checked_out} jobs")
 

@@ -64,6 +64,11 @@ class RunnerOptions(BaseModel):
         default=True,
         description="Whether to delete the local temporary folder after a job has completed",
     )
+    max_flows: int | None = Field(
+        None,
+        description="Maximum number of flows that can be in the RUNNING state at "
+        "a time. If None, no limit is applied",
+    )
     max_step_attempts: int = Field(
         3,
         description="Maximum number of attempt performed before failing an "

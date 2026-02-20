@@ -385,3 +385,70 @@ def test_max_jobs_worker(
     assert max_running_jobs == 2
 
     assert job_controller.count_jobs(states=JobState.COMPLETED) == 4
+
+
+@pytest.mark.workers(["test_local_worker"])
+def test_max_flows(
+    job_controller,
+    daemon_manager,
+    patch_project,
+    wait_daemon_started,
+    wait_daemon_shutdown,
+) -> None:
+    import time
+
+    from jobflow import Flow
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.state import FlowState, JobState
+    from jobflow_remote.testing import add_sleep
+
+    max_flows = 2
+    n_flows = 8
+
+    patch_project(
+        {
+            "_set": {
+                "runner->delay_checkout": 0.1,
+                "runner->delay_check_run_status": 0.1,
+                "runner->delay_advance_status": 0.1,
+                "runner->max_flows": max_flows,
+            }
+        }
+    )
+
+    daemon_manager.start(raise_on_error=True)
+    wait_daemon_started(daemon_manager)
+
+    for _ in range(n_flows):
+        j = add_sleep(2, 20)
+        flow = Flow([j])
+        submit_flow(flow, worker="test_local_worker")
+
+    def check_running_flows(seconds):
+        finished_states = (FlowState.COMPLETED, FlowState.FAILED)
+        max_running_flows = 0
+        for _ in range(seconds):
+            time.sleep(1)
+            flows_info = job_controller.get_flows_info()
+            if not flows_info:
+                continue
+            n_running = sum(fi.state == FlowState.RUNNING for fi in flows_info)
+            max_running_flows = max(max_running_flows, n_running)
+            if all(fi.state in finished_states for fi in flows_info):
+                break
+        return max_running_flows
+
+    # Within a short window verify the limit is reached but not exceeded
+    observed_max = check_running_flows(4)
+    assert job_controller.count_flows(states=FlowState.RUNNING) == max_flows
+    assert observed_max == max_flows
+
+    # Wait for all flows to complete, confirming the limit held throughout
+    observed_max = max(observed_max, check_running_flows(240))
+
+    daemon_manager.shut_down(raise_on_error=True)
+    wait_daemon_shutdown(daemon_manager)
+
+    assert observed_max == max_flows
+    assert job_controller.count_jobs(states=JobState.COMPLETED) == n_flows
